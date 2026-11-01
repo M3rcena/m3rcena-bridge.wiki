@@ -1,175 +1,94 @@
-# 🏗️ Bridge Architecture & Core Controller
+# 🏗️ Architecture & Storage Adapters
 
-This guide explains the internal design, lifecycle, and operational model of **`@m3rcena/bridge`**.
+This document details the internal design, session lifecycle, WebSocket protocol, and database storage adapters of **`@m3rcena/bridge`**.
 
 ---
 
-## 📐 Conceptual Model
+## 🏛️ System Architecture
 
-`@m3rcena/bridge` operates on a **Module $\rightarrow$ Session $\rightarrow$ Action** architecture:
+`@m3rcena/bridge` operates as a central gateway connecting Discord bot processes to web dashboards, REST APIs, and external microservices.
 
 ```text
  ┌─────────────────────────────────────────────────────────────┐
- │                    Discord Bot Runtime                      │
- │  • Discord.js Interactions & Message Components             │
- │  • Headless State Engines (@m3rcena/weky, @m3rcena/eco)     │
- └──────────────────────────────┬──────────────────────────────┘
-                                │ State Updates / Dispatch Actions
-                                ▼
- ┌─────────────────────────────────────────────────────────────┐
- │                    M3rcenaBridge Controller                 │
- │                                                             │
- │  [Module Registry]  • "games", "economy", "moderation"      │
- │  [Session Store]    • Active sessions, turns, winners       │
- │  [Presence Tracker] • Web/Discord online status             │
- │  [Signal Bus]       • Scoped audio cues & notifications     │
- │  [Package Routers]  • Sub-path request dispatching          │
- └──────────────────────────────┬──────────────────────────────┘
+ │                      Discord Bot Server                     │
+ │  ┌───────────────────────┐       ┌───────────────────────┐  │
+ │  │     @m3rcena/weky     │       │     @m3rcena/eco      │  │
+ │  └───────────┬───────────┘       └───────────┬───────────┘  │
+ │              │ bridge.use()                  │ bridge.use() │
+ │              ▼                               ▼              │
+ │ ┌─────────────────────────────────────────────────────────┐ │
+ │ │                      M3rcenaBridge                      │ │
+ │ │   • Action Router   • Presence Scope   • Storage        │ │
+ │ └────────────────────────────┬────────────────────────────┘ │
+ │                              │                              │
+ │ ┌────────────────────────────▼────────────────────────────┐ │
+ │ │                       BridgeServer                      │ │
+ │ │        HTTP REST Endpoints  |  WebSocket Gateway        │ │
+ │ └────────────────────────────┬────────────────────────────┘ │
+ └──────────────────────────────┼──────────────────────────────┘
+                                │
+                    WebSocket / REST Traffic
                                 │
                                 ▼
  ┌─────────────────────────────────────────────────────────────┐
- │               BridgeServer (WebSocket + REST)               │
- │                                                             │
- │  • WebSocket Gateway: /bridge (JSON framing + Heartbeat)    │
- │  • Built-in REST Gateway: /overview, /sessions, /action     │
- │  • Package Sub-routes: /api/weky/*, /api/eco/*              │
- └──────────────────────────────┬──────────────────────────────┘
-                                │ WebSocket Frames / HTTP Requests
-                                ▼
- ┌─────────────────────────────────────────────────────────────┐
- │                      Web Dashboard                          │
- │  • React / Next.js / Vue / Svelte Frontend                  │
- │  • @m3rcena/bridge/client SDK                               │
- │  • Custom UI Skins, Canvas Viewers & Live Stats             │
+ │                   Web Dashboard (Browser)                   │
+ │                React / Next.js / Vue / Svelte               │
+ │                   @m3rcena/bridge/client                    │
  └─────────────────────────────────────────────────────────────┘
 ```
 
 ---
 
-## 🎛️ The Core Controller: `M3rcenaBridge`
-
-`M3rcenaBridge` is the event-driven brain that coordinates state synchronization across all modules, platforms, and connected clients.
+## ⚙️ `BridgeOptions` Reference
 
 ```typescript
 import { M3rcenaBridge } from "@m3rcena/bridge";
 
 const bridge = new M3rcenaBridge({
-  autoCleanEndedSessions: true,
-  sessionTimeoutMs: 15 * 60 * 1000, // 15 minutes of inactivity
+  database: "sqlite",
+  autoCleanEndedSessions: false,
+  sessionTimeoutMs: 30 * 60 * 1000,
   requireOnlinePresenceForAudio: false,
+  notifyUpdates: true,
 });
 ```
-
-### Configuration Options (`BridgeOptions`)
 
 | Option | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `storage` | `BridgeStorageAdapter` | `MemoryStorageAdapter` | Persistence backend for bridge session state and metadata. |
-| `autoCleanEndedSessions` | `boolean` | `false` | When `true`, automatically removes sessions from memory upon termination. |
-| `sessionTimeoutMs` | `number` | `1800000` (30m) | Duration in milliseconds before idle sessions are pruned. |
-| `requireOnlinePresenceForAudio` | `boolean` | `false` | When `true`, skips dispatching audio cues to users who are currently offline. |
+| `database` | `BridgeDatabaseConfig` | `"memory"` | Database storage mode: `"sqlite"`, `"prisma"`, `"json"`, or configuration object. |
+| `storage` | `BridgeStorageAdapter` | `MemoryStorageAdapter` | Custom storage adapter instance. |
+| `autoCleanEndedSessions` | `boolean` | `false` | Automatically purge ended sessions (`isEnded: true`) from storage. |
+| `sessionTimeoutMs` | `number` | `1800000` (30m) | Inactivity period before sessions are expired. |
+| `requireOnlinePresenceForAudio` | `boolean` | `false` | Dispatches audio cues only to users who are online on the dashboard. |
+| `notifyUpdates` | `boolean` | `true` | Log styled terminal update notification box on startup. |
 
 ---
 
-## 🔄 Session Lifecycle
+## 💾 Database Handlers & Storage Architecture
 
-A **Session** (`BridgeSession<TState>`) represents an isolated, interactive entity—such as a Tic-Tac-Toe match, a Blackjack table, or a multiplayer heist.
+`@m3rcena/bridge` supports in-memory, native SQLite, Prisma ORM, and JSON storage:
 
-### 1. Registering a Session
 ```typescript
-const session = await bridge.registerSession({
-  id: "ttt-guild123-channel456",
-  module: "weky",
-  type: "tictactoe",
-  platform: "hybrid",
-  players: [
-    { id: "user_1", username: "Alice", platform: "discord", role: "player" },
-    { id: "user_2", username: "Bob", platform: "dashboard", role: "player" },
-  ],
-  currentTurnId: "user_1",
-  state: {
-    board: ["", "", "", "", "", "", "", "", ""],
-    turn: "X",
-  },
-  onAction: async (action) => {
-    // Engine move logic here...
-    return { success: true, nextTurnId: "user_2" };
-  },
-});
-```
-
-### 2. Updating Session State
-Whenever state changes, notify the bridge. The bridge automatically propagates the delta to all subscribed WebSocket clients:
-```typescript
-await bridge.updateSessionState("ttt-guild123-channel456", {
-  board: ["X", "", "", "", "", "", "", "", ""],
-  turn: "O",
-}, "user_2"); // Optional: set new current turn
-```
-
-### 3. Ending a Session
-```typescript
-await bridge.endSession("ttt-guild123-channel456", "user_1"); // Marks ended with winner ID
+export type BridgeDatabaseConfig =
+  | "sqlite"
+  | "memory"
+  | "json"
+  | { type: "sqlite"; path?: string }
+  | { type: "prisma"; client: any; model?: string; autoMigrate?: boolean }
+  | { type: "json"; path?: string }
+  | { type: "memory" };
 ```
 
 ---
 
-## ⚡ Cross-Platform Action Dispatching
+### 1. Built-in Native SQLite (`node:sqlite`) (Zero-Dependency)
+Node.js 22+ native SQLite engine with WAL mode and indexing:
 
-Actions can originate from **Discord** (buttons, slash commands) or the **Dashboard** (clicks, sliders). The bridge handles them uniformly:
-
-```typescript
-const result = await bridge.dispatchAction({
-  module: "weky",
-  sessionId: "ttt-guild123-channel456",
-  playerId: "user_2",
-  action: "move",
-  payload: { index: 4 },
-  sourcePlatform: "dashboard",
-});
-
-if (result.success) {
-  console.log("Move accepted! Next turn:", result.nextTurnId);
-} else {
-  console.error("Move rejected:", result.error);
-}
-```
-
----
-
-## 🔊 Targeted Audio Cues & Toast Notifications
-
-The bridge features a built-in notification and sound dispatching bus with user-level targeting:
-
-```typescript
-// Play a sound to a specific dashboard user
-bridge.dispatchAudioCue({
-  soundKey: "victory_fanfare",
-  soundUrl: "https://assets.example.com/sounds/win.mp3",
-  volume: 0.8,
-  userId: "user_1", // Targeted to user_1 only!
-});
-
-// Broadcast a system-wide announcement toast
-bridge.dispatchNotification({
-  title: "Mega Jackpot Won!",
-  message: "Alice just won $1,000,000 in the High Roller Casino!",
-  type: "success",
-});
-```
-
----
-
-## 💾 Pluggable Storage & Database Handlers
-
-By default, the bridge uses an ultra-fast in-memory storage adapter (`MemoryStorageAdapter`). For persistent deployments across bot restarts, `@m3rcena/bridge` provides built-in SQLite, Prisma ORM, and JSON file storage:
-
-### 1. Zero-Config Local SQLite (`node:sqlite`)
 ```typescript
 import { M3rcenaBridge } from "@m3rcena/bridge";
 
 const bridge = new M3rcenaBridge({
-  database: "sqlite", // Automatically initializes ./bridge.sqlite with sessions & kv tables
+  database: "sqlite", // Automatically initializes ./bridge.sqlite
   // Or with custom path:
   database: {
     type: "sqlite",
@@ -178,7 +97,11 @@ const bridge = new M3rcenaBridge({
 });
 ```
 
-### 2. Built-in Prisma ORM (`PrismaBridgeStorage`)
+---
+
+### 2. Built-in Prisma ORM Integration (`PrismaBridgeStorage`)
+Pass your existing `PrismaClient` instance. If your database hasn't compiled models yet, `@m3rcena/bridge` automatically creates the tables and executes queries seamlessly:
+
 ```typescript
 import { PrismaClient } from "@prisma/client";
 import { M3rcenaBridge, applyPrismaBridgeModel } from "@m3rcena/bridge";
@@ -192,12 +115,18 @@ const bridge = new M3rcenaBridge({
   database: {
     type: "prisma",
     client: prisma,
-    autoMigrate: true,
+    autoMigrate: true, // Auto-creates tables if missing
   },
 });
 ```
 
-#### Prisma Schema Snippet:
+---
+
+### 3. Manual Prisma Migration Tables
+
+If you prefer to manage database schemas manually or with `npx prisma migrate dev`, use the schema snippet below:
+
+#### Prisma Schema (`schema.prisma`):
 ```prisma
 model BridgeSession {
   id        String   @id
@@ -214,8 +143,83 @@ model BridgeKeyValue {
 }
 ```
 
-### 3. Custom Database Adapter (Redis, MongoDB)
-Implement `BridgeStorageAdapter`:
+#### PostgreSQL DDL SQL:
+```sql
+CREATE TABLE IF NOT EXISTS "BridgeSession" (
+  "id" VARCHAR(191) PRIMARY KEY,
+  "module" VARCHAR(191),
+  "state" TEXT NOT NULL,
+  "createdAt" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS "BridgeKeyValue" (
+  "key" VARCHAR(191) PRIMARY KEY,
+  "value" TEXT NOT NULL,
+  "updatedAt" TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_bridge_sessions_module ON "BridgeSession" ("module");
+```
+
+#### MySQL DDL SQL:
+```sql
+CREATE TABLE IF NOT EXISTS `BridgeSession` (
+  `id` VARCHAR(191) PRIMARY KEY,
+  `module` VARCHAR(191),
+  `state` LONGTEXT NOT NULL,
+  `createdAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  `updatedAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  INDEX idx_bridge_sessions_module (`module`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `BridgeKeyValue` (
+  `key` VARCHAR(191) PRIMARY KEY,
+  `value` LONGTEXT NOT NULL,
+  `updatedAt` DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+```
+
+#### SQLite DDL SQL:
+```sql
+CREATE TABLE IF NOT EXISTS bridge_sessions (
+  id TEXT PRIMARY KEY,
+  module TEXT,
+  state TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bridge_data (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_bridge_sessions_module ON bridge_sessions (module);
+```
+
+---
+
+### 4. Built-in `JsonFileStorageAdapter`
+```typescript
+import { M3rcenaBridge } from "@m3rcena/bridge";
+
+const bridge = new M3rcenaBridge({
+  database: "json", // Defaults to ./bridge-data.json
+  // Or:
+  database: {
+    type: "json",
+    path: "./data/bridge.json",
+  },
+});
+```
+
+---
+
+### 5. Custom Database Adapters (`BridgeStorageAdapter`)
+Implement `BridgeStorageAdapter` for Redis or MongoDB:
+
 ```typescript
 import { BridgeStorageAdapter, BridgeSession } from "@m3rcena/bridge";
 
@@ -248,25 +252,4 @@ export class RedisBridgeStorage implements BridgeStorageAdapter {
     return raw ? JSON.parse(raw) : null;
   }
 }
-```
-
----
-
-## 🔗 Express & Connect Middleware
-
-If you are already running an Express, Fastify, or NestJS server for your dashboard, you can mount the Bridge's HTTP dispatch middleware directly:
-
-```typescript
-import express from "express";
-import { bridge } from "./bot.js";
-
-const app = express();
-app.use(express.json());
-
-// Mount bridge package routers (/api/weky, /api/eco, etc.)
-app.use(bridge.createMiddleware());
-
-app.listen(3001, () => {
-  console.log("Dashboard backend listening on http://localhost:3001");
-});
 ```

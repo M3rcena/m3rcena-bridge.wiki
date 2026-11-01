@@ -14,6 +14,7 @@ Welcome to the official documentation for **`@m3rcena/bridge`** — the unified,
 - **Universal Package Routers**: Any package (`@m3rcena/weky`, `@m3rcena/eco`, or your own custom bot systems) mounts directly into the Bridge via `BridgePackageRouter`.
 - **Targeted Audio & Haptics**: Stream real-time sound cues and toast notifications to specific web dashboard users or global sessions.
 - **Universal Client SDK**: Plug-and-play browser client (`@m3rcena/bridge/client`) with native React hooks (`useBridgeSession`), automatic reconnection, and state synchronization.
+- **Native SQLite & Prisma Handlers**: Built-in zero-config local SQLite (`node:sqlite`) and auto-migrating Prisma ORM storage.
 
 ---
 
@@ -62,6 +63,7 @@ import { EcoManager } from "@m3rcena/eco";
 
 // 1. Create Bridge Controller
 export const bridge = new M3rcenaBridge({
+  database: "sqlite", // Zero configuration! Auto-creates ./bridge.sqlite with sessions & kv tables
   autoCleanEndedSessions: false,
   sessionTimeoutMs: 30 * 60 * 1000,
 });
