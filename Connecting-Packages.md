@@ -49,64 +49,63 @@ export interface BridgePackageRouter {
 
 ---
 
-## 🎮 Case Study 1: Connecting `@m3rcena/weky`
+## 🚀 Unified Package Connection Patterns
 
-`@m3rcena/weky` provides `WekyBridgeRouter`, which exposes the entire minigame engine and canvas card generator to the Bridge:
+All official `@m3rcena` packages connect to `@m3rcena/bridge` using the exact same developer patterns. Choose whichever matches your coding style:
 
+### Pattern A: Constructor Injection (Recommended)
+Pass `bridge` directly into the package options:
 ```typescript
 import { M3rcenaBridge } from "@m3rcena/bridge";
-import { WekyManager, WekyBridgeRouter } from "@m3rcena/weky";
+import { WekyManager } from "@m3rcena/weky";
+import { EcoManager } from "@m3rcena/eco";
 
-// 1. Initialize Weky Engine
-const weky = new WekyManager();
-
-// 2. Initialize Bridge
 const bridge = new M3rcenaBridge();
 
-// 3. Connect Weky to Bridge
-const wekyRouter = new WekyBridgeRouter(weky);
-bridge.mountPackage(wekyRouter);
+// Both managers accept { bridge } directly!
+export const weky = new WekyManager(client, { bridge });
+export const eco = new EcoManager({ bridge });
 ```
 
-### What `WekyBridgeRouter` Exposes:
-- **`GET /api/weky/games`**: Returns metadata and schemas for all 17 minigames.
-- **`POST /api/weky/games/start`**: Starts a headless game session.
-- **`POST /api/weky/games/action`**: Executes a game action (e.g. TicTacToe move, Connect4 drop, 2048 slide).
-- **`GET /api/weky/cards/gamer-profile`**: Generates a high-performance Rust canvas gamer card image.
-- **`GET /api/weky/cards/game-board`**: Renders on-demand PNG snapshots of current board states.
+### Pattern B: Fluent Bridge Chaining (`bridge.use`)
+Mount package managers directly to the bridge with Express/Fastify-style fluent chaining:
+```typescript
+import { M3rcenaBridge } from "@m3rcena/bridge";
+import { WekyManager } from "@m3rcena/weky";
+import { EcoManager } from "@m3rcena/eco";
+
+const bridge = new M3rcenaBridge();
+const weky = new WekyManager(client);
+const eco = new EcoManager();
+
+// Mount both with zero router boilerplate!
+bridge.use(weky).use(eco);
+```
+
+### Pattern C: Explicit Method Handshake
+```typescript
+weky.connectBridge(bridge);
+eco.connectBridge(bridge);
+```
 
 ---
 
-## 💰 Case Study 2: Connecting `@m3rcena/eco`
+## 🎮 What `@m3rcena/weky` Exposes via the Bridge:
+* **`GET /api/weky/games`**: Returns metadata and schemas for all 17 minigames.
+* **`POST /api/weky/games/start`**: Starts a headless game session.
+* **`POST /api/weky/games/action`**: Executes a game action (e.g. TicTacToe move, Connect4 drop, 2048 slide).
+* **`GET /api/weky/cards/gamer-profile`**: Generates a high-performance Rust canvas gamer card image.
+* **`GET /api/weky/cards/game-board`**: Renders on-demand PNG snapshots of current board states.
 
-`@m3rcena/eco` provides `EcoBridgeRouter`, which connects the real-economy engine, bank vaults, credit scores, stock exchange, and casino to the Bridge:
+---
 
-```typescript
-import { M3rcenaBridge } from "@m3rcena/bridge";
-import { EcoManager } from "@m3rcena/eco";
-import { EcoBridgeRouter } from "@m3rcena/eco";
-
-// 1. Initialize Eco Engine
-const eco = new EcoManager({
-  currencySymbol: "🪙",
-  startingBalance: 1000,
-});
-
-// 2. Initialize Bridge
-const bridge = new M3rcenaBridge();
-
-// 3. Connect Eco to Bridge
-const ecoRouter = new EcoBridgeRouter(eco);
-bridge.mountPackage(ecoRouter);
-```
-
-### What `EcoBridgeRouter` Exposes:
-- **`GET /api/eco/profile/:userId`**: Balance, bank, vault tier, credit score, inventory, job, and tax status.
-- **`POST /api/eco/vault/upgrade`**: Upgrades user bank vault tier.
-- **`POST /api/eco/loan/apply`**: Applies for a collateralized bank loan based on credit score.
-- **`POST /api/eco/casino/play`**: Headless casino round (Blackjack, Roulette, Slots, Crash).
-- **`GET /api/eco/cards/bank-card`**: Generates high-res PNG bank debit cards.
-- **`GET /api/eco/cards/candlestick`**: Generates live stock market candlestick charts.
+## 💰 What `@m3rcena/eco` Exposes via the Bridge:
+* **`GET /api/eco/profile/:userId`**: Balance, bank, vault tier, credit score, inventory, job, and tax status.
+* **`POST /api/eco/vault/upgrade`**: Upgrades user bank vault tier.
+* **`POST /api/eco/loan/apply`**: Applies for a collateralized bank loan based on credit score.
+* **`POST /api/eco/casino/play`**: Headless casino round (Blackjack, Roulette, Slots, Crash).
+* **`GET /api/eco/cards/bank-card`**: Generates high-res PNG bank debit cards.
+* **`GET /api/eco/cards/candlestick`**: Generates live stock market candlestick charts.
 
 ---
 

@@ -57,8 +57,8 @@ yarn add @m3rcena/bridge
 ### 1. Initialize the Bridge in your Bot / Backend
 ```typescript
 import { M3rcenaBridge, BridgeServer } from "@m3rcena/bridge";
-import { WekyBridgeRouter } from "@m3rcena/weky";
-import { EcoBridgeRouter } from "@m3rcena/eco";
+import { WekyManager } from "@m3rcena/weky";
+import { EcoManager } from "@m3rcena/eco";
 
 // 1. Create Bridge Controller
 export const bridge = new M3rcenaBridge({
@@ -66,9 +66,13 @@ export const bridge = new M3rcenaBridge({
   sessionTimeoutMs: 30 * 60 * 1000,
 });
 
-// 2. Mount Package Routers
-bridge.mountPackage(new WekyBridgeRouter(wekyManager));
-bridge.mountPackage(new EcoBridgeRouter(ecoManager));
+// 2. Connect packages seamlessly — either via constructor or fluent bridge.use()!
+// Pattern A: Constructor injection (both accept { bridge } directly)
+export const weky = new WekyManager(client, { bridge });
+export const eco = new EcoManager({ bridge });
+
+// Pattern B: Fluent chaining on the bridge
+// bridge.use(weky).use(eco);
 
 // 3. Launch Standalone Gateway Server (or attach to Express)
 export const bridgeServer = new BridgeServer(bridge, {
