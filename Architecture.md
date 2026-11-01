@@ -160,10 +160,62 @@ bridge.dispatchNotification({
 
 ---
 
-## 💾 Pluggable Storage Adapters
+## 💾 Pluggable Storage & Database Handlers
 
-By default, the bridge uses an ultra-fast in-memory storage adapter (`MemoryStorageAdapter`). For multi-process clustering or persistent deployments, implement `BridgeStorageAdapter`:
+By default, the bridge uses an ultra-fast in-memory storage adapter (`MemoryStorageAdapter`). For persistent deployments across bot restarts, `@m3rcena/bridge` provides built-in SQLite, Prisma ORM, and JSON file storage:
 
+### 1. Zero-Config Local SQLite (`node:sqlite`)
+```typescript
+import { M3rcenaBridge } from "@m3rcena/bridge";
+
+const bridge = new M3rcenaBridge({
+  database: "sqlite", // Automatically initializes ./bridge.sqlite with sessions & kv tables
+  // Or with custom path:
+  database: {
+    type: "sqlite",
+    path: "./data/bridge.sqlite",
+  },
+});
+```
+
+### 2. Built-in Prisma ORM (`PrismaBridgeStorage`)
+```typescript
+import { PrismaClient } from "@prisma/client";
+import { M3rcenaBridge, applyPrismaBridgeModel } from "@m3rcena/bridge";
+
+const prisma = new PrismaClient();
+
+// Optional: Programmatically append Bridge models to schema.prisma
+applyPrismaBridgeModel();
+
+const bridge = new M3rcenaBridge({
+  database: {
+    type: "prisma",
+    client: prisma,
+    autoMigrate: true,
+  },
+});
+```
+
+#### Prisma Schema Snippet:
+```prisma
+model BridgeSession {
+  id        String   @id
+  module    String?
+  state     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model BridgeKeyValue {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+```
+
+### 3. Custom Database Adapter (Redis, MongoDB)
+Implement `BridgeStorageAdapter`:
 ```typescript
 import { BridgeStorageAdapter, BridgeSession } from "@m3rcena/bridge";
 
@@ -175,17 +227,25 @@ export class RedisBridgeStorage implements BridgeStorageAdapter {
     return raw ? JSON.parse(raw) : null;
   }
 
-  async setSession(id: string, session: BridgeSession): Promise<void> {
-    await this.redis.set(`bridge:session:${id}`, JSON.stringify(session), "EX", 3600);
+  async saveSession(session: BridgeSession): Promise<void> {
+    await this.redis.set(`bridge:session:${session.id}`, JSON.stringify(session), "EX", 3600);
   }
 
-  async deleteSession(id: string): Promise<void> {
+  async removeSession(id: string): Promise<void> {
     await this.redis.del(`bridge:session:${id}`);
   }
 
   async getAllSessions(): Promise<BridgeSession[]> {
-    // Return all active sessions from Redis
     return [];
+  }
+
+  async saveData(key: string, value: any): Promise<void> {
+    await this.redis.set(`bridge:kv:${key}`, JSON.stringify(value));
+  }
+
+  async getData(key: string): Promise<any> {
+    const raw = await this.redis.get(`bridge:kv:${key}`);
+    return raw ? JSON.parse(raw) : null;
   }
 }
 ```
